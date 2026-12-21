@@ -227,11 +227,17 @@ async function startRecording() {
     return push({ dir: 'sys', kind: 'info', text: 'შენი ბრაუზერი ხმის ჩაწერას ვერ უჭერს მხარს' });
   }
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  }
   catch { return push({ dir: 'sys', kind: 'info', text: 'მიკროფონზე წვდომა არ არის — ნება დართე ბრაუზერში' }); }
   if (state.ended || state.screen !== 'chat') { stream.getTracks().forEach((t) => t.stop()); return; }
   const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
-  const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
+  // Opus sounds clear at 64 kbps; AAC (iPhone) needs more. 1 min ≈ 0.5–0.7 MB.
+  const bps = type.startsWith('audio/mp4') ? 96000 : 64000;
+  const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: bps } : { audioBitsPerSecond: bps });
   rec = { mr, chunks: [], start: Date.now(), stream, send: false };
   mr.ondataavailable = (e) => e.data.size && rec?.chunks.push(e.data);
   mr.onstop = () => {
@@ -300,7 +306,12 @@ function closeViewer() { viewer?.remove(); viewer = null; }
 
 function mediaHtml(m) {
   if (m.gone) return `<span class="gone">${m.kind === 'image' ? '🖼 ფოტო' : '🎤 ხმოვანი'} წაიშალა</span>`;
-  if (m.kind === 'image') return `<img class="pic" src="${m.url}" alt="ფოტო" draggable="false" data-action="view" data-mid="${m.mid}">`;
+  if (m.kind === 'image') {
+    // Incoming photos arrive blurred; a tap reveals and opens them
+    if (m.dir === 'in' && !m.revealed) return `<button type="button" class="pic-wrap blurred" data-action="reveal" data-mid="${m.mid}" aria-label="ფოტოს ნახვა">
+      <img class="pic" src="${m.url}" alt="" draggable="false"><span class="reveal"><span class="eye">👁</span>შეეხე სანახავად</span></button>`;
+    return `<img class="pic" src="${m.url}" alt="ფოტო" draggable="false" data-action="view" data-mid="${m.mid}">`;
+  }
   const on = playingMid === m.mid && !player.paused;
   return `<div class="voice${on ? ' playing' : ''}" data-mid="${m.mid}">
     <button type="button" class="vbtn" data-action="play" data-mid="${m.mid}" aria-label="მოსმენა">${on ? ICONS.pause : ICONS.play}</button>
@@ -467,6 +478,14 @@ app.addEventListener('click', (e) => {
     case 'rec-send': stopRecording(true); break;
     case 'rec-cancel': stopRecording(false); break;
     case 'play': toggleAudio(Number(el.dataset.mid)); break;
+    case 'reveal': {
+      const m = state.messages.find((x) => x.mid === Number(el.dataset.mid));
+      if (!m?.url) break;
+      m.revealed = true;
+      el.classList.add('opening'); // unblur animation, then full screen
+      setTimeout(() => { render(); openViewer(m.url); }, 280);
+      break;
+    }
     case 'view': { const m = state.messages.find((x) => x.mid === Number(el.dataset.mid)); if (m?.url) openViewer(m.url); break; }
     case 'like':
       state.liked = !state.liked;

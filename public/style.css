@@ -216,6 +216,13 @@ body { background: var(--surface-100); font-family: var(--font-sans); color: var
 .viewer img { max-width: 96vw; max-height: 92vh; border-radius: 8px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .viewer .ico { position: absolute; top: 12px; right: 12px; background: rgba(255,255,255,.15); color: #fff; }
 
+.pic-wrap { position: relative; display: block; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 15px; overflow: hidden; line-height: 0; }
+.pic-wrap .pic { filter: blur(22px) brightness(.85); transform: scale(1.15); transition: filter .28s ease, transform .28s ease; min-width: 180px; min-height: 140px; object-fit: cover; }
+.pic-wrap.opening .pic { filter: none; transform: none; }
+.reveal { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: #fff; font: 600 14px/18px var(--font-sans); text-shadow: 0 1px 4px rgba(0,0,0,.5); transition: opacity .2s; }
+.pic-wrap.opening .reveal { opacity: 0; }
+.reveal .eye { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; background: rgba(0,0,0,.35); backdrop-filter: blur(4px); }
+
 /* "You were liked" pop-up */
 .toast { position: fixed; z-index: 95; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 24px);
