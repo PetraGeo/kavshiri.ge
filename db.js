@@ -27,9 +27,14 @@ function memoryStore() {
 
 function postgresStore(url) {
   const { Pool } = require('pg');
+  // Neon has a valid certificate: verify it. sslmode in the URL is dropped so
+  // pg doesn't warn about its changing meaning; the ssl option below decides.
+  const u = new URL(url);
+  u.searchParams.delete('sslmode');
+  u.searchParams.delete('channel_binding');
   const pool = new Pool({
-    connectionString: url,
-    ssl: { rejectUnauthorized: false },
+    connectionString: u.toString(),
+    ssl: { rejectUnauthorized: true },
     max: 5,
     idleTimeoutMillis: 30000,
   });
