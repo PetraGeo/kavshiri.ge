@@ -1,5 +1,4 @@
 const path = require('path');
-const crypto = require('crypto');
 const http = require('http');
 const express = require('express');
 const { Server } = require('socket.io');
@@ -28,18 +27,10 @@ const partnerOf = new Map();  // socket.id -> partner socket
 
 // Contact IDs: created on a mutual like; typing the ID on the landing page
 // opens a private room, and the other person joins it with the same ID.
-// Kept in memory — they are lost when the server restarts.
-const contactIds = new Set();
-const roomWaiting = new Map(); // contact ID -> socket waiting in that room
+// Stored by db.js (Postgres when DATABASE_URL is set, otherwise memory).
 // IDs are 6 digits (100000–999999), easy to say out loud or type on a phone.
-function newContactId() {
-  let id;
-  do {
-    id = String(100000 + crypto.randomInt(900000));
-  } while (contactIds.has(id));
-  contactIds.add(id);
-  return id;
-}
+const ids = require('./db');
+const roomWaiting = new Map(); // contact ID -> socket waiting in that room
 
 function leaveRoom(socket) {
   const id = socket.data.room;
@@ -85,17 +76,31 @@ setInterval(() => { // forget old entries
   for (const [k, hits] of ipHits) if (hits.every((t) => now - t >= LIMIT_WINDOW_MS)) ipHits.delete(k);
 }, LIMIT_WINDOW_MS).unref();
 
-function createId(socket) {
+async function createId(socket) {
   if (ipLimited(socket, 'create', true)) return socket.emit('room-error', 'limit');
-  joinRoom(socket, newContactId());
+  const seq = ++socket.data.seq;
+  let id;
+  try { id = await ids.create(); } catch (err) { console.error(err.message); return socket.emit('room-error', 'server'); }
+  if (seq === socket.data.seq && socket.connected) enterRoom(socket, id);
 }
 
-function joinRoom(socket, raw) {
+async function joinRoom(socket, raw) {
   const id = String(raw || '').replace(/\D/g, '');
   leaveChat(socket);
   removeFromQueue(socket);
   if (ipLimited(socket, 'wrong', false)) return socket.emit('room-error', 'limit');
-  if (!contactIds.has(id)) { ipLimited(socket, 'wrong', true); return socket.emit('room-error', 'unknown'); }
+  const seq = ++socket.data.seq; // a newer action (cancel, find…) makes this one stale
+  let ok;
+  try { ok = /^\d{6}$/.test(id) && await ids.has(id); } catch (err) { console.error(err.message); return socket.emit('room-error', 'server'); }
+  if (seq !== socket.data.seq || !socket.connected) return;
+  if (!ok) { ipLimited(socket, 'wrong', true); return socket.emit('room-error', 'unknown'); }
+  ids.touch(id).catch(() => {});
+  enterRoom(socket, id);
+}
+
+function enterRoom(socket, id) {
+  leaveChat(socket);
+  removeFromQueue(socket);
   const other = roomWaiting.get(id);
   if (other && other !== socket && other.connected) {
     roomWaiting.delete(id);
@@ -125,6 +130,7 @@ function canPair(a, b) {
 }
 
 function findPartner(socket) {
+  socket.data.seq++;
   leaveChat(socket);
   removeFromQueue(socket);
 
@@ -159,6 +165,7 @@ function isRateLimited(socket) {
 io.on('connection', (socket) => {
   socket.data.blocked = new Set();
   socket.data.hits = [];
+  socket.data.seq = 0; // bumps on every find/join/leave so slow DB lookups can't act late
   socket.emit('online', io.engine.clientsCount);
 
   socket.on('find', () => {
@@ -209,10 +216,13 @@ io.on('connection', (socket) => {
     if (!partner || socket.data.liked === partner.id) return; // once per chat
     socket.data.liked = partner.id;
     if (partner.data.liked === socket.id) {
-      const id = socket.data.pairId || newContactId();
-      socket.data.pairId = partner.data.pairId = id;
-      socket.emit('mutual-like', id);
-      partner.emit('mutual-like', id);
+      const give = (id) => {
+        socket.data.pairId = partner.data.pairId = id;
+        socket.emit('mutual-like', id);
+        partner.emit('mutual-like', id);
+      };
+      if (socket.data.pairId) give(socket.data.pairId);
+      else ids.create().then(give, (err) => console.error(err.message));
     } else {
       partner.emit('liked-you'); // one-sided: let them know
     }
@@ -222,6 +232,7 @@ io.on('connection', (socket) => {
   socket.on('create-id', () => createId(socket));
 
   socket.on('leave', () => {
+    socket.data.seq++;
     leaveChat(socket);
     removeFromQueue(socket);
   });
@@ -242,6 +253,7 @@ setInterval(() => {
   }
 }, 2000);
 
-server.listen(PORT, () => {
-  console.log(`kavshiri.ge running on http://localhost:${PORT}`);
-});
+ids.init().then(
+  () => server.listen(PORT, () => console.log(`kavshiri.ge running on http://localhost:${PORT} (IDs: ${ids.kind})`)),
+  (err) => { console.error('Database init failed:', err.message); process.exit(1); }
+);
