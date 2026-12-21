@@ -482,8 +482,8 @@ app.addEventListener('click', (e) => {
       const m = state.messages.find((x) => x.mid === Number(el.dataset.mid));
       if (!m?.url) break;
       m.revealed = true;
-      el.classList.add('opening'); // unblur animation, then full screen
-      setTimeout(() => { render(); openViewer(m.url); }, 280);
+      el.classList.add('opening'); // unblur in place
+      setTimeout(render, 280);
       break;
     }
     case 'view': { const m = state.messages.find((x) => x.mid === Number(el.dataset.mid)); if (m?.url) openViewer(m.url); break; }
