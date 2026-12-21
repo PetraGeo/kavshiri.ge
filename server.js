@@ -30,6 +30,7 @@ const partnerOf = new Map();  // socket.id -> partner socket
 // Stored by db.js (Postgres when DATABASE_URL is set, otherwise memory).
 // IDs are 6 digits (100000–999999), easy to say out loud or type on a phone.
 const ids = require('./db');
+const guard = require('./guard');
 const roomWaiting = new Map(); // contact ID -> socket waiting in that room
 
 function leaveRoom(socket) {
@@ -51,6 +52,10 @@ function pair(a, b, roomId = null) {
   b.data.lastPartner = a.id;
   a.data.liked = b.data.liked = null;
   a.data.pairId = b.data.pairId = roomId; // re-liking in a room keeps its ID
+  // Contacts/links are allowed only between people who already know each other:
+  // after a mutual like, or in an ID room.
+  a.data.contactsOk = b.data.contactsOk = !!roomId;
+  a.data.matchedAt = b.data.matchedAt = Date.now();
   a.emit('matched');
   b.emit('matched');
 }
@@ -125,7 +130,8 @@ function canPair(a, b) {
     a !== b &&
     b.connected &&
     !a.data.blocked.has(b.id) &&
-    !b.data.blocked.has(a.id)
+    !b.data.blocked.has(a.id) &&
+    guard.isFlagged(a) === guard.isFlagged(b) // suspected bots only meet each other
   );
 }
 
@@ -166,9 +172,11 @@ io.on('connection', (socket) => {
   socket.data.blocked = new Set();
   socket.data.hits = [];
   socket.data.seq = 0; // bumps on every find/join/leave so slow DB lookups can't act late
+  socket.data.key = guard.keyFor(socket);
   socket.emit('online', io.engine.clientsCount);
 
   socket.on('find', () => {
+    guard.onFind(socket);
     findPartner(socket);
   });
 
@@ -179,6 +187,8 @@ io.on('connection', (socket) => {
     text = text.trim().slice(0, MAX_MSG_LEN);
     if (!text) return reply(false);
     if (isRateLimited(socket)) return reply(false);
+    if (!socket.data.contactsOk && guard.hasContact(text)) return reply('contact');
+    guard.onMessage(socket, partner, text);
     partner.emit('message', { text, ts: Date.now() });
     reply(true);
   });
@@ -218,6 +228,7 @@ io.on('connection', (socket) => {
     if (partner.data.liked === socket.id) {
       const give = (id) => {
         socket.data.pairId = partner.data.pairId = id;
+        socket.data.contactsOk = partner.data.contactsOk = true;
         socket.emit('mutual-like', id);
         partner.emit('mutual-like', id);
       };

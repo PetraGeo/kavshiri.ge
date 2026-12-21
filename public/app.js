@@ -48,7 +48,16 @@ function forgetId(id) {
 }
 
 // ---- Transport: Socket.IO (server.js) -------------------------------------
-const socket = io();
+// Random per-browser code so anti-spam limits hit one device, not everyone on the same mobile IP
+let deviceId;
+try {
+  deviceId = localStorage.getItem('kavshiri.d');
+  if (!/^[a-z0-9]{16,40}$/.test(deviceId || '')) {
+    deviceId = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 24);
+    localStorage.setItem('kavshiri.d', deviceId);
+  }
+} catch { deviceId = undefined; }
+const socket = io({ auth: deviceId ? { d: deviceId } : {} });
 const transport = {
   on(event, fn) {
     const map = { connected: 'matched', partnerLeft: 'partner-left', mutualLike: 'mutual-like' };
@@ -58,7 +67,7 @@ const transport = {
   find()   { socket.emit('find'); },
   join(id) { socket.emit('join', id); },
   cancel() { socket.emit('leave'); },
-  send(t)  { socket.emit('message', t); },
+  send(t, cb) { socket.emit('message', t, cb); },
   next()   { /* find() moves us to a new partner */ },
   like()   { socket.emit('like'); },
   typing(on) { socket.emit('typing', on); },
@@ -417,7 +426,7 @@ function renderChat() {
       ? ` <button class="copy" data-action="copy" data-id="${esc(m.id)}">კოპირება</button><br><small>ეს ID შეყვანეთ მთავარ გვერდზე და ისევ დაუკავშირდებით ერთმანეთს</small>` : ''}</div>`; prev = null; continue; }
     const media = m.kind === 'image' || m.kind === 'audio';
     html += `<div class="b ${m.dir}${media ? ' media ' + m.kind : ''}${m.gone ? ' is-gone' : ''}${prev && prev !== m.dir ? ' gap' : ''}${fresh}">${media ? mediaHtml(m) : esc(m.text)}</div>`;
-    if (m.failed) html += '<div class="fail">ვერ გაიგზავნა</div>';
+    if (m.failed) html += `<div class="fail">${esc(typeof m.failed === 'string' ? m.failed : 'ვერ გაიგზავნა')}</div>`;
     prev = m.dir;
   }
   if (state.partnerTyping && !state.ended) html += '<div class="typing-b" aria-label="წერს…"><i></i><i></i><i></i></div>';
@@ -506,12 +515,19 @@ app.addEventListener('submit', (e) => {
   const field = document.getElementById('field');
   const text = field.value.trim();
   if (!text || state.ended) return;
-  transport.send(text);
+  const msg = { dir: 'out', text };
+  transport.send(text, (res) => {
+    if (res === true) return;
+    msg.failed = res === 'contact'
+      ? 'ბმულები და კონტაქტები აკრძალულია — ორმხრივი სიმპათიის შემდეგ შეძლებთ გაცვლას'
+      : 'ვერ გაიგზავნა';
+    render();
+  });
   clearTimeout(typingTimer); if (typingOn) { typingOn = false; transport.typing(false); }
   field.value = '';
   document.getElementById('bar')?.classList.remove('has-text');
   state.escArmed = false;
-  push({ dir: 'out', text });
+  push(msg);
   document.getElementById('field').focus();
 });
 

@@ -212,7 +212,7 @@ body { background: var(--surface-100); font-family: var(--font-sans); color: var
 .vdur { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .85; }
 .b.is-gone { background: none !important; border: 1px dashed var(--line); color: var(--ink-muted); padding: 8px 12px; }
 .gone { font-size: 13px; font-style: italic; }
-.fail { align-self: flex-end; font-size: 11px; color: var(--danger); margin-top: 2px; }
+.fail { align-self: flex-end; max-width: 78%; text-align: right; font-size: 12px; line-height: 16px; color: var(--danger); margin-top: 2px; }
 .viewer { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.92); display: grid; place-items: center; cursor: zoom-out; animation: fadein .15s ease-out; }
 .viewer img { max-width: 96vw; max-height: 92vh; border-radius: 8px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .viewer .ico { position: absolute; top: 12px; right: 12px; background: rgba(255,255,255,.15); color: #fff; }
