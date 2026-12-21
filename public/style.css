@@ -232,6 +232,15 @@ body { background: var(--surface-100); font-family: var(--font-sans); color: var
 .ico-like svg { width: 30px; height: 30px; }
 @media (max-width: 380px) { .hd .logo { font-size: 18px; } .myid { display: none; } }
 
+.btn-create { background: none; color: var(--primary); border: 2px dashed color-mix(in srgb, var(--primary) 55%, transparent); }
+.btn-create:hover { background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.create-hint { margin: -4px 0 0; font-size: 12px; line-height: 16px; color: var(--ink-muted); text-align: center; }
+.room-card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 20px 28px; border-radius: 20px; background: var(--surface-100); margin: 8px 0; }
+.room-l { font-size: 13px; color: var(--ink-muted); }
+.room-id { font-size: 40px; line-height: 48px; letter-spacing: 4px; font-variant-numeric: tabular-nums; color: var(--ink); }
+.room-btns { display: flex; gap: 8px; }
+.room-btns .btn { min-height: 40px; font-size: 14px; }
+
 /* "You were liked" pop-up */
 .toast { position: fixed; z-index: 95; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 24px);

@@ -34,7 +34,7 @@ const state = {
 
 // Contact IDs saved in this browser after a mutual like
 const IDS_KEY = 'kavshiri.ids';
-const isId = (x) => typeof x === 'string' && /^[A-Z0-9]{4,8}$/.test(x);
+const isId = (x) => typeof x === 'string' && /^\d{6}$/.test(x);
 function savedIds() {
   try { const v = JSON.parse(localStorage.getItem(IDS_KEY)); return Array.isArray(v) ? v.filter(isId) : []; } catch { return []; }
 }
@@ -72,7 +72,12 @@ socket.on('disconnect', () => {
     wipeMedia();
     push({ dir: 'sys', kind: 'left', text: 'კავშირი გაწყდა — შეეხე „შემდეგს“' });
   } else if (state.screen === 'searching') {
-    socket.once('connect', () => state.screen === 'searching' && (state.room ? transport.join(state.room) : transport.find()));
+    socket.once('connect', () => {
+      if (state.screen !== 'searching') return;
+      if (state.room) transport.join(state.room);
+      else if (state.creating) socket.emit('create-id');
+      else transport.find();
+    });
   }
 });
 
@@ -157,9 +162,9 @@ socket.on('online', (n) => {
   document.querySelectorAll('.online-n').forEach((el) => (el.textContent = n));
 });
 const onlinePill = () => `<div class="online"><span class="d"></span><b class="online-n">${state.online ?? '…'}</b> ონლაინ</div>`;
-socket.on('room-waiting', (id) => { state.room = id; render(); });
-socket.on('room-error', () => {
-  Object.assign(state, { screen: 'welcome', room: null, joinError: true });
+socket.on('room-waiting', (id) => { state.room = id; saveId(id); render(); });
+socket.on('room-error', (reason) => {
+  Object.assign(state, { screen: 'welcome', room: null, joinError: reason === 'limit' ? 'limit' : 'unknown' });
   render();
 });
 
@@ -317,17 +322,23 @@ function mediaHtml(m) {
 }
 
 // ---- Actions ---------------------------------------------------------------
+function createId() {
+  stopRecording(false); wipeMedia(); hideToast(true);
+  Object.assign(state, { screen: 'searching', messages: [], sheetOpen: false, escArmed: false, room: null, creating: true, joinError: false });
+  render();
+  socket.emit('create-id');
+}
 function joinRoom(raw) {
-  const id = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const id = String(raw || '').replace(/\D/g, '');
   if (!id) return;
   stopRecording(false); wipeMedia();
-  Object.assign(state, { screen: 'searching', messages: [], sheetOpen: false, escArmed: false, room: id, joinError: false });
+  Object.assign(state, { screen: 'searching', messages: [], sheetOpen: false, escArmed: false, room: id, creating: false, joinError: false });
   render();
   transport.join(id);
 }
 function startSearch() {
   stopRecording(false); wipeMedia(); hideToast(true);
-  Object.assign(state, { screen: 'searching', messages: [], sheetOpen: false, escArmed: false, room: null, joinError: false });
+  Object.assign(state, { screen: 'searching', messages: [], sheetOpen: false, escArmed: false, room: null, creating: false, joinError: false });
   render();
   transport.find();
 }
@@ -362,11 +373,14 @@ function renderWelcome() {
       <button class="btn btn-start" data-action="start">დაწყება</button>
       <div class="or"><span>ან</span></div>
       <form class="join" id="join">
-        <input class="field" id="joinId" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"
+        <input class="field" id="joinId" maxlength="6" inputmode="numeric" pattern="[0-9]*" autocomplete="off"
                placeholder="ID-ით დაკავშირება" aria-label="კონტაქტის ID">
         <button class="btn btn-join">დაკავშირება</button>
       </form>
-      ${state.joinError ? '<p class="join-err">ასეთი ID არ არსებობს</p>' : ''}
+      ${state.joinError ? `<p class="join-err">${state.joinError === 'limit'
+        ? 'ძალიან ბევრი მცდელობა — სცადე 10 წუთში' : 'ასეთი ID არ არსებობს'}</p>` : ''}
+      <button class="btn btn-create" data-action="create-id">＋ ID-ის შექმნა</button>
+      <p class="create-hint">ვინმე მოგეწონა გარეთ? შექმენი ID, გაუზიარე და აქ დაიწყეთ საუბარი</p>
       ${ids.length ? `<div class="ids"><span>შენი კონტაქტები:</span>${ids.map((id) =>
         `<span class="chip"><button data-action="join-saved" data-id="${esc(id)}">${esc(id)}</button><button class="x" data-action="forget" data-id="${esc(id)}" aria-label="წაშლა">×</button></span>`).join('')}</div>` : ''}
     </div>`;
@@ -375,9 +389,18 @@ function renderWelcome() {
 function renderSearching() {
   app.innerHTML = `
     <div class="center">
-      <div class="logo wave" role="img" aria-label="kavshiri.ge">${[...'kavs'].map((c)=>`<span class="kv">${c}</span>`).join('')}${[...'hiri'].map((c)=>`<span class="hr">${c}</span>`).join('')}${[...'.ge'].map((c)=>`<span>${c}</span>`).join('')}</div><p>${state.room
-      ? `ID <b>${esc(state.room)}</b> — ველოდებით თანამოსაუბრეს…<br>მეორემაც ეს ID უნდა შეიყვანოს`
-      : 'ვეძებთ თანამოსაუბრეს…'}</p>${onlinePill()}</div>
+      <div class="logo wave" role="img" aria-label="kavshiri.ge">${[...'kavs'].map((c)=>`<span class="kv">${c}</span>`).join('')}${[...'hiri'].map((c)=>`<span class="hr">${c}</span>`).join('')}${[...'.ge'].map((c)=>`<span>${c}</span>`).join('')}</div>${state.room ? `
+      <div class="room-card">
+        <span class="room-l">შენი ID</span>
+        <b class="room-id">${esc(state.room.replace(/(\d{3})(\d{3})/, '$1 $2'))}</b>
+        <div class="room-btns">
+          <button class="btn btn-join" data-action="copy" data-id="${esc(state.room)}">კოპირება</button>
+          ${navigator.share ? `<button class="btn btn-join" data-action="share" data-id="${esc(state.room)}">გაზიარება</button>` : ''}
+        </div>
+      </div>
+      <p>გაუზიარე ეს ID — როცა ისიც შეიყვანს kavshiri.ge-ზე, საუბარი დაიწყება.<br>
+      შეგიძლია დახურო: ID შენახულია „შენს კონტაქტებში“.</p>`
+      : `<p>${state.creating ? 'ID იქმნება…' : 'ვეძებთ თანამოსაუბრეს…'}</p>`}${onlinePill()}</div>
     <div class="dock"><button class="btn btn-ghost" style="width:100%" data-action="cancel">გაუქმება</button></div>`;
 }
 
@@ -444,12 +467,16 @@ app.addEventListener('click', (e) => {
   if (!el) return;
   switch (el.dataset.action) {
     case 'start': startSearch(); break;
+    case 'create-id': createId(); break;
+    case 'share':
+      navigator.share?.({ title: 'kavshiri.ge', text: `დამელაპარაკე kavshiri.ge-ზე, ჩემი ID: ${el.dataset.id}`, url: location.origin }).catch(() => {});
+      break;
     case 'join-saved': joinRoom(el.dataset.id); break;
     case 'forget': forgetId(el.dataset.id); render(); break;
     case 'copy':
       navigator.clipboard?.writeText(el.dataset.id).then(() => { el.textContent = 'დაკოპირდა ✓'; }, () => {});
       break;
-    case 'cancel': stopRecording(false); wipeMedia(); transport.cancel(); Object.assign(state, { screen: 'welcome', room: null }); render(); break;
+    case 'cancel': stopRecording(false); wipeMedia(); transport.cancel(); Object.assign(state, { screen: 'welcome', room: null, creating: false }); render(); break;
     case 'next': nextPartner(); break;
     case 'rec-start': startRecording(); break;
     case 'rec-send': stopRecording(true); break;

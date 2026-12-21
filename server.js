@@ -1,4 +1,5 @@
 const path = require('path');
+const crypto = require('crypto');
 const http = require('http');
 const express = require('express');
 const { Server } = require('socket.io');
@@ -30,13 +31,11 @@ const partnerOf = new Map();  // socket.id -> partner socket
 // Kept in memory — they are lost when the server restarts.
 const contactIds = new Set();
 const roomWaiting = new Map(); // contact ID -> socket waiting in that room
-const ID_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
-
+// IDs are 6 digits (100000–999999), easy to say out loud or type on a phone.
 function newContactId() {
   let id;
   do {
-    id = '';
-    for (let i = 0; i < 6; i++) id += ID_CHARS[Math.floor(Math.random() * ID_CHARS.length)];
+    id = String(100000 + crypto.randomInt(900000));
   } while (contactIds.has(id));
   contactIds.add(id);
   return id;
@@ -65,11 +64,38 @@ function pair(a, b, roomId = null) {
   b.emit('matched');
 }
 
+// Guessing protection: per IP, at most 10 wrong IDs and 10 new IDs per 10 minutes
+const LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const LIMIT_MAX = 10;
+const ipHits = new Map(); // "kind:ip" -> [timestamps]
+function clientIp(socket) {
+  const fwd = socket.handshake.headers['x-forwarded-for'];
+  return (typeof fwd === 'string' && fwd.split(',')[0].trim()) || socket.handshake.address;
+}
+function ipLimited(socket, kind, record) {
+  const key = kind + ':' + clientIp(socket);
+  const now = Date.now();
+  const hits = (ipHits.get(key) || []).filter((t) => now - t < LIMIT_WINDOW_MS);
+  if (record) hits.push(now);
+  if (hits.length) ipHits.set(key, hits); else ipHits.delete(key);
+  return hits.length > LIMIT_MAX || (!record && hits.length >= LIMIT_MAX);
+}
+setInterval(() => { // forget old entries
+  const now = Date.now();
+  for (const [k, hits] of ipHits) if (hits.every((t) => now - t >= LIMIT_WINDOW_MS)) ipHits.delete(k);
+}, LIMIT_WINDOW_MS).unref();
+
+function createId(socket) {
+  if (ipLimited(socket, 'create', true)) return socket.emit('room-error', 'limit');
+  joinRoom(socket, newContactId());
+}
+
 function joinRoom(socket, raw) {
-  const id = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const id = String(raw || '').replace(/\D/g, '');
   leaveChat(socket);
   removeFromQueue(socket);
-  if (!contactIds.has(id)) return socket.emit('room-error');
+  if (ipLimited(socket, 'wrong', false)) return socket.emit('room-error', 'limit');
+  if (!contactIds.has(id)) { ipLimited(socket, 'wrong', true); return socket.emit('room-error', 'unknown'); }
   const other = roomWaiting.get(id);
   if (other && other !== socket && other.connected) {
     roomWaiting.delete(id);
@@ -193,6 +219,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('join', (id) => joinRoom(socket, id));
+  socket.on('create-id', () => createId(socket));
 
   socket.on('leave', () => {
     leaveChat(socket);
