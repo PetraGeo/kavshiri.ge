@@ -10,7 +10,15 @@ const RATE_MAX = 8; // max messages per window
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 1e4 });
+// 3 MB per packet so a compressed photo or a 1-minute voice note fits
+const io = new Server(server, { maxHttpBufferSize: 3e6 });
+
+// Photos and voice notes are relayed straight to the partner and never written
+// anywhere: the server keeps no copy once the packet is forwarded.
+const MAX_MEDIA_BYTES = 2.5e6;
+const MEDIA_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/aac']);
+const MEDIA_WINDOW_MS = 60000;
+const MEDIA_MAX = 10; // per minute
 
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -105,6 +113,14 @@ function findPartner(socket) {
   pair(socket, queue.splice(idx, 1)[0]);
 }
 
+function isMediaLimited(socket) {
+  const now = Date.now();
+  socket.data.mediaHits = (socket.data.mediaHits || []).filter((t) => now - t < MEDIA_WINDOW_MS);
+  if (socket.data.mediaHits.length >= MEDIA_MAX) return true;
+  socket.data.mediaHits.push(now);
+  return false;
+}
+
 function isRateLimited(socket) {
   const now = Date.now();
   const hits = socket.data.hits.filter((t) => now - t < RATE_WINDOW_MS);
@@ -134,6 +150,21 @@ io.on('connection', (socket) => {
     reply(true);
   });
 
+  socket.on('media', (m, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
+    const partner = partnerOf.get(socket.id);
+    if (!partner || !m || typeof m !== 'object') return reply(false);
+    const kind = m.kind === 'image' || m.kind === 'audio' ? m.kind : null;
+    const type = String(m.type || '').split(';')[0].trim().toLowerCase();
+    const data = m.data;
+    if (!kind || !MEDIA_TYPES.has(type) || !type.startsWith(kind === 'image' ? 'image/' : 'audio/')) return reply(false);
+    if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_MEDIA_BYTES) return reply(false);
+    if (isMediaLimited(socket)) return reply(false);
+    const dur = Math.max(0, Math.min(120, Number(m.dur) || 0));
+    partner.emit('media', { kind, type, data, dur, ts: Date.now() });
+    reply(true);
+  });
+
   socket.on('typing', (on) => {
     partnerOf.get(socket.id)?.emit('typing', !!on);
   });
@@ -149,13 +180,15 @@ io.on('connection', (socket) => {
 
   socket.on('like', () => {
     const partner = partnerOf.get(socket.id);
-    if (!partner) return;
+    if (!partner || socket.data.liked === partner.id) return; // once per chat
     socket.data.liked = partner.id;
     if (partner.data.liked === socket.id) {
       const id = socket.data.pairId || newContactId();
       socket.data.pairId = partner.data.pairId = id;
       socket.emit('mutual-like', id);
       partner.emit('mutual-like', id);
+    } else {
+      partner.emit('liked-you'); // one-sided: let them know
     }
   });
 

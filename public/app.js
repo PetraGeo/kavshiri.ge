@@ -1,13 +1,17 @@
 // Kavshiri — single-page client.
 // States: welcome -> searching -> chat -> (ended) -> searching ...
-// The UI talks to a "transport". DemoTransport fakes strangers so the design
-// can be tested locally; swap it for SocketTransport once server.js exists.
+// The UI talks to the server through a small "transport" (Socket.IO).
 
 const ICONS = {
   next: '<svg viewBox="0 0 24 24"><path d="M5 5l8 7-8 7M13 5l8 7-8 7"/></svg>',
   send: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></svg>',
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg>',
   flag: '<svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>',
+  photo: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="3"/><circle cx="9" cy="11" r="2"/><path d="M21 17l-5-5-8 8"/></svg>',
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>',
 };
 
 const LOGO = '<div class="logo" role="img" aria-label="kavshiri.ge"><span class="kv">kavs</span><span class="hr">hiri</span>.ge</div>';
@@ -60,11 +64,14 @@ const transport = {
   like()   { socket.emit('like'); },
   report() { socket.emit('block'); },
   typing(on) { socket.emit('typing', on); },
+  media(m, cb) { socket.emit('media', m, cb); },
 };
 // Connection lost mid-chat -> show "left" state
 socket.on('disconnect', () => {
   if (state.screen === 'chat' && !state.ended) {
     state.ended = true;
+    stopRecording(false);
+    wipeMedia();
     push({ dir: 'sys', kind: 'left', text: 'კავშირი გაწყდა — შეეხე „შემდეგს“' });
   } else if (state.screen === 'searching') {
     socket.once('connect', () => state.screen === 'searching' && (state.room ? transport.join(state.room) : transport.find()));
@@ -82,6 +89,8 @@ transport.on('message', (text) => { state.partnerTyping = false; push({ dir: 'in
 transport.on('typing', (on) => { state.partnerTyping = !!on; render(); });
 transport.on('partnerLeft', () => {
   state.ended = true; state.partnerTyping = false;
+  stopRecording(false);
+  wipeMedia();
   push({ dir: 'sys', kind: 'left', text: 'თანამოსაუბრემ დატოვა ჩათი — შეეხე „შემდეგს“' });
 });
 transport.on('mutualLike', (id) => {
@@ -91,6 +100,37 @@ transport.on('mutualLike', (id) => {
   push({ dir: 'sys', kind: 'like', id, text: `ორმხრივი სიმპათია! თქვენი ID: ${id}` });
   heartBurst();
 });
+
+// Partner pressed the heart (not mutual yet): small pop-up notification
+socket.on('liked-you', () => {
+  if (state.screen !== 'chat' || state.ended) return;
+  showToast(state.liked ? 'შენც მოეწონე! ❤️' : 'შენ მოეწონე! დააჭირე გულს, თუ შენც მოგწონს', !state.liked);
+});
+
+let toastEl = null, toastTimer = null;
+function showToast(text, canLike) {
+  hideToast(true);
+  toastEl = document.createElement('div');
+  toastEl.className = 'toast';
+  toastEl.setAttribute('role', 'status');
+  toastEl.innerHTML = `<span class="toast-heart">♥</span><span class="toast-t">${esc(text)}</span>${canLike
+    ? '<button class="toast-btn" type="button">♥ მეც</button>' : ''}`;
+  toastEl.querySelector('.toast-btn')?.addEventListener('click', () => {
+    hideToast();
+    if (state.screen === 'chat' && !state.ended && !state.liked) document.querySelector('.ico-like')?.click();
+  });
+  toastEl.addEventListener('click', (e) => { if (!e.target.closest('.toast-btn')) hideToast(); });
+  document.body.appendChild(toastEl);
+  toastTimer = setTimeout(hideToast, 5000);
+}
+function hideToast(now) {
+  clearTimeout(toastTimer);
+  const el = toastEl; toastEl = null;
+  if (!el) return;
+  if (now) return el.remove();
+  el.classList.add('out');
+  setTimeout(() => el.remove(), 250);
+}
 
 // Hearts that float up from the like button (lives outside #app so re-renders don't kill it)
 function heartBurst() {
@@ -127,15 +167,157 @@ socket.on('room-error', () => {
 
 function push(msg) { msg.fresh = true; state.messages.push(msg); render(); }
 
+// ---- Photos & voice ---------------------------------------------------------
+// Media lives only in this tab's memory as blob: URLs. When the chat ends
+// (partner leaves, you press Next, connection drops) every URL is revoked and
+// the bubbles turn into "deleted" placeholders. Nothing is saved anywhere.
+let mediaSeq = 0;
+socket.on('media', (m) => {
+  if (state.screen !== 'chat' || state.ended) return;
+  state.partnerTyping = false;
+  const url = URL.createObjectURL(new Blob([m.data], { type: m.type }));
+  push({ dir: 'in', kind: m.kind, url, dur: m.dur, mid: ++mediaSeq });
+});
+
+function wipeMedia() {
+  stopAudio();
+  closeViewer();
+  for (const m of state.messages) {
+    if (m.url) { URL.revokeObjectURL(m.url); m.url = null; m.gone = true; }
+  }
+}
+
+function sendMedia(kind, blob, dur = 0) {
+  if (state.ended || state.screen !== 'chat') return;
+  const url = URL.createObjectURL(blob);
+  const msg = { dir: 'out', kind, url, dur, mid: ++mediaSeq };
+  push(msg);
+  blob.arrayBuffer().then((data) => {
+    transport.media({ kind, type: blob.type, data, dur }, (ok) => {
+      if (!ok) { msg.failed = true; render(); }
+    });
+  });
+}
+
+// Photo: shrink on the device (max 1600px JPEG) so it travels fast
+async function pickPhoto(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close?.();
+    let q = 0.82, blob;
+    do { blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q)); q -= 0.15; } while (blob && blob.size > 2.4e6 && q > 0.3);
+    if (!blob || blob.size > 2.4e6) throw new Error('too big');
+    sendMedia('image', blob);
+  } catch {
+    push({ dir: 'sys', kind: 'info', text: 'ეს ფოტო ვერ გაიგზავნა' });
+  }
+}
+
+// Voice: hold-free — tap mic to start, ✓ to send, ✕ to cancel. Max 60 s.
+const REC_MAX_S = 60;
+let rec = null; // { mr, chunks, start, timer, stream }
+async function startRecording() {
+  if (rec || state.ended) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    return push({ dir: 'sys', kind: 'info', text: 'შენი ბრაუზერი ხმის ჩაწერას ვერ უჭერს მხარს' });
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return push({ dir: 'sys', kind: 'info', text: 'მიკროფონზე წვდომა არ არის — ნება დართე ბრაუზერში' }); }
+  if (state.ended || state.screen !== 'chat') { stream.getTracks().forEach((t) => t.stop()); return; }
+  const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
+  rec = { mr, chunks: [], start: Date.now(), stream, send: false };
+  mr.ondataavailable = (e) => e.data.size && rec?.chunks.push(e.data);
+  mr.onstop = () => {
+    const r = rec; rec = null;
+    clearInterval(r.timer);
+    r.stream.getTracks().forEach((t) => t.stop());
+    if (r.send && r.chunks.length) {
+      const dur = Math.round((Date.now() - r.start) / 1000);
+      sendMedia('audio', new Blob(r.chunks, { type: (mr.mimeType || 'audio/webm').split(';')[0] }), dur);
+    } else render();
+  };
+  mr.start();
+  rec.timer = setInterval(() => {
+    const s = Math.floor((Date.now() - rec.start) / 1000);
+    const el = document.getElementById('recT');
+    if (el) el.textContent = fmtDur(s);
+    if (s >= REC_MAX_S) stopRecording(true);
+  }, 250);
+  render();
+}
+function stopRecording(send) {
+  if (!rec || rec.mr.state === 'inactive') return;
+  rec.send = send;
+  rec.mr.stop();
+}
+const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+// One shared player so re-renders don't interrupt playback
+const player = new Audio();
+let playingMid = null;
+function toggleAudio(mid) {
+  const m = state.messages.find((x) => x.mid === mid);
+  if (!m?.url) return;
+  if (playingMid === mid && !player.paused) { player.pause(); return syncPlayer(); }
+  if (playingMid !== mid) { player.src = m.url; playingMid = mid; }
+  player.play().catch(() => {});
+  syncPlayer();
+}
+function stopAudio() { player.pause(); player.removeAttribute('src'); playingMid = null; }
+function syncPlayer() {
+  document.querySelectorAll('.voice').forEach((el) => {
+    const on = Number(el.dataset.mid) === playingMid;
+    const playing = on && !player.paused;
+    el.querySelector('.vbtn').innerHTML = playing ? ICONS.pause : ICONS.play;
+    el.classList.toggle('playing', playing);
+    const pct = on && player.duration && isFinite(player.duration) ? (player.currentTime / player.duration) * 100 : 0;
+    el.querySelector('.vbar i').style.width = pct + '%';
+  });
+}
+player.addEventListener('timeupdate', syncPlayer);
+player.addEventListener('pause', syncPlayer);
+player.addEventListener('ended', () => { playingMid = null; syncPlayer(); });
+
+// Full-screen photo viewer (outside #app so re-renders don't close it)
+let viewer = null;
+function openViewer(url) {
+  closeViewer();
+  viewer = document.createElement('div');
+  viewer.className = 'viewer';
+  viewer.innerHTML = `<img src="${url}" alt="" draggable="false"><button class="ico" aria-label="დახურვა">${ICONS.x}</button>`;
+  viewer.addEventListener('click', closeViewer);
+  viewer.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.body.appendChild(viewer);
+}
+function closeViewer() { viewer?.remove(); viewer = null; }
+
+function mediaHtml(m) {
+  if (m.gone) return `<span class="gone">${m.kind === 'image' ? '🖼 ფოტო' : '🎤 ხმოვანი'} წაიშალა</span>`;
+  if (m.kind === 'image') return `<img class="pic" src="${m.url}" alt="ფოტო" draggable="false" data-action="view" data-mid="${m.mid}">`;
+  const on = playingMid === m.mid && !player.paused;
+  return `<div class="voice${on ? ' playing' : ''}" data-mid="${m.mid}">
+    <button type="button" class="vbtn" data-action="play" data-mid="${m.mid}" aria-label="მოსმენა">${on ? ICONS.pause : ICONS.play}</button>
+    <span class="vbar"><i></i></span><span class="vdur">${fmtDur(m.dur || 0)}</span></div>`;
+}
+
 // ---- Actions ---------------------------------------------------------------
 function joinRoom(raw) {
   const id = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!id) return;
+  stopRecording(false); wipeMedia();
   Object.assign(state, { screen: 'searching', messages: [], sheetOpen: false, escArmed: false, room: id, joinError: false });
   render();
   transport.join(id);
 }
 function startSearch() {
+  stopRecording(false); wipeMedia(); hideToast(true);
   Object.assign(state, { screen: 'searching', messages: [], sheetOpen: false, escArmed: false, room: null, joinError: false });
   render();
   transport.find();
@@ -201,7 +383,9 @@ function renderChat() {
     const fresh = m.fresh ? ' new' : '';
     if (m.dir === 'sys') { html += `<div class="sys ${m.kind || ''}${fresh}">${esc(m.text)}${m.id
       ? ` <button class="copy" data-action="copy" data-id="${esc(m.id)}">კოპირება</button><br><small>ეს ID შეყვანეთ მთავარ გვერდზე და ისევ დაუკავშირდებით ერთმანეთს</small>` : ''}</div>`; prev = null; continue; }
-    html += `<div class="b ${m.dir}${prev && prev !== m.dir ? ' gap' : ''}${fresh}">${esc(m.text)}</div>`;
+    const media = m.kind === 'image' || m.kind === 'audio';
+    html += `<div class="b ${m.dir}${media ? ' media ' + m.kind : ''}${m.gone ? ' is-gone' : ''}${prev && prev !== m.dir ? ' gap' : ''}${fresh}">${media ? mediaHtml(m) : esc(m.text)}</div>`;
+    if (m.failed) html += '<div class="fail">ვერ გაიგზავნა</div>';
     prev = m.dir;
   }
   if (state.partnerTyping && !state.ended) html += '<div class="typing-b" aria-label="წერს…"><i></i><i></i><i></i></div>';
@@ -229,12 +413,21 @@ function renderChat() {
       <button class="ico ico-flag" data-action="report" aria-label="დარეპორტება">${ICONS.flag}</button>
     </header>
     <div class="msgs" id="msgs">${html}</div>
-    <form class="bar" id="bar">
+    ${rec ? `
+    <div class="bar rec">
+      <button type="button" class="ico ico-cancel" data-action="rec-cancel" aria-label="გაუქმება">${ICONS.x}</button>
+      <div class="rec-info"><span class="rec-dot"></span><span id="recT">${fmtDur(Math.floor((Date.now() - rec.start) / 1000))}</span><span class="rec-hint">იწერება… მაქს. 1 წთ</span></div>
+      <button type="button" class="ico ico-send" data-action="rec-send" aria-label="გაგზავნა">${ICONS.send}</button>
+    </div>` : `
+    <form class="bar${draft.trim() ? ' has-text' : ''}" id="bar">
       <button type="button" class="ico ico-next" data-action="next" aria-label="${state.escArmed ? 'დარწმუნებული ხარ? კიდევ Esc' : 'შემდეგი'}">${ICONS.next}</button>
       <input class="field" id="field" enterkeyhint="send" autocomplete="off" maxlength="1000"
              placeholder="${ended ? 'საუბარი დასრულდა' : 'შეტყობინება…'}" aria-label="შეტყობინება" ${ended ? 'disabled' : ''}>
+      <label class="ico ico-photo${ended ? ' off' : ''}" aria-label="ფოტოს გაგზავნა">${ICONS.photo}
+        <input type="file" id="photoIn" accept="image/*" hidden ${ended ? 'disabled' : ''}></label>
+      <button type="button" class="ico ico-mic" data-action="rec-start" aria-label="ხმოვანი შეტყობინება" ${ended ? 'disabled' : ''}>${ICONS.mic}</button>
       <button class="ico ico-send" aria-label="გაგზავნა" ${ended ? 'disabled' : ''}>${ICONS.send}</button>
-    </form>
+    </form>`}
     </section>
     ${state.sheetOpen ? `
     <div class="sheet" data-action="close-sheet">
@@ -248,9 +441,11 @@ function renderChat() {
     </div>` : ''}`;
 
   const field = document.getElementById('field');
-  if (!ended) { field.value = draft; if (hadFocus) field.focus(); }
+  if (field && !ended) { field.value = draft; if (hadFocus) field.focus(); }
   const msgs = document.getElementById('msgs');
   msgs.scrollTop = msgs.scrollHeight;
+  // Photos change height when they load: keep the newest one in view
+  msgs.querySelectorAll('img.pic').forEach((img) => img.complete || img.addEventListener('load', () => { msgs.scrollTop = msgs.scrollHeight; }, { once: true }));
 }
 
 // ---- Events ----------------------------------------------------------------
@@ -266,8 +461,13 @@ app.addEventListener('click', (e) => {
     case 'copy':
       navigator.clipboard?.writeText(el.dataset.id).then(() => { el.textContent = 'დაკოპირდა ✓'; }, () => {});
       break;
-    case 'cancel': transport.cancel(); Object.assign(state, { screen: 'welcome', room: null }); render(); break;
+    case 'cancel': stopRecording(false); wipeMedia(); transport.cancel(); Object.assign(state, { screen: 'welcome', room: null }); render(); break;
     case 'next': nextPartner(); break;
+    case 'rec-start': startRecording(); break;
+    case 'rec-send': stopRecording(true); break;
+    case 'rec-cancel': stopRecording(false); break;
+    case 'play': toggleAudio(Number(el.dataset.mid)); break;
+    case 'view': { const m = state.messages.find((x) => x.mid === Number(el.dataset.mid)); if (m?.url) openViewer(m.url); break; }
     case 'like':
       state.liked = !state.liked;
       if (state.liked) transport.like();
@@ -289,6 +489,7 @@ app.addEventListener('submit', (e) => {
   transport.send(text);
   clearTimeout(typingTimer); if (typingOn) { typingOn = false; transport.typing(false); }
   field.value = '';
+  document.getElementById('bar')?.classList.remove('has-text');
   state.escArmed = false;
   push({ dir: 'out', text });
   document.getElementById('field').focus();
@@ -296,8 +497,18 @@ app.addEventListener('submit', (e) => {
 
 // Tell the partner we're typing
 let typingOn = false, typingTimer = null;
+app.addEventListener('change', (e) => {
+  if (e.target.id !== 'photoIn') return;
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  pickPhoto(file);
+});
+// No right-click "Save image" on chat photos
+app.addEventListener('contextmenu', (e) => { if (e.target.closest('.pic')) e.preventDefault(); });
+
 app.addEventListener('input', (e) => {
   if (e.target.id !== 'field' || state.ended) return;
+  document.getElementById('bar')?.classList.toggle('has-text', !!e.target.value.trim());
   if (!typingOn) { typingOn = true; transport.typing(true); }
   clearTimeout(typingTimer);
   typingTimer = setTimeout(() => { typingOn = false; transport.typing(false); }, 2000);
@@ -306,6 +517,8 @@ app.addEventListener('input', (e) => {
 // Desktop: Esc once arms, Esc twice = next partner
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || state.screen !== 'chat') return;
+  if (viewer) return closeViewer();
+  if (rec) return stopRecording(false);
   if (state.sheetOpen) { state.sheetOpen = false; return render(); }
   if (state.ended || state.escArmed) return nextPartner();
   state.escArmed = true; render();

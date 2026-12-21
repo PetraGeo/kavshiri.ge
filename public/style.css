@@ -184,6 +184,51 @@ body { background: var(--surface-100); font-family: var(--font-sans); color: var
 .online .d { width: 8px; height: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 0 var(--success); animation: live 1.6s infinite; }
 @keyframes live { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 70%, transparent); } 100% { box-shadow: 0 0 0 8px transparent; } }
 
+/* Photo & voice */
+.ico-photo { background: none; color: var(--ink-muted); }
+.ico-photo:hover { color: var(--primary); }
+/* Right-most button is always the blue circle: mic when empty, send when typing */
+.ico-mic { background: var(--primary); color: var(--on-color); }
+.bar.has-text .ico-photo { display: none; }
+.ico-photo.off { opacity: .45; pointer-events: none; }
+.bar .ico-send { display: none; }
+.bar.has-text .ico-send { display: grid; }
+.bar.has-text .ico-mic { display: none; }
+.bar.rec .ico-send { display: grid; }
+.ico-cancel { background: var(--surface-200); color: var(--ink); }
+.rec-info { flex: 1; display: flex; align-items: center; gap: 10px; padding: 0 8px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); animation: pulse 1s infinite; }
+.rec-hint { font-weight: 400; font-size: 13px; color: var(--ink-muted); }
+.b.media.image { padding: 3px; line-height: 0; max-width: 270px; background: var(--surface-200); }
+.b.media.image.out { background: var(--primary); }
+.pic { display: block; max-width: 260px; width: auto; height: auto; max-height: 320px; border-radius: 15px; cursor: zoom-in; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.voice { display: flex; align-items: center; gap: 10px; min-width: 190px; }
+.vbtn { width: 34px; height: 34px; flex: none; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer; background: var(--primary); color: var(--on-color); }
+.b.out .vbtn { background: var(--on-color); color: var(--primary); }
+.vbtn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
+.vbar { flex: 1; height: 4px; border-radius: 2px; background: color-mix(in srgb, currentColor 25%, transparent); overflow: hidden; }
+.vbar i { display: block; height: 100%; width: 0; background: currentColor; transition: width .25s linear; }
+.vdur { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .85; }
+.b.is-gone { background: none !important; border: 1px dashed var(--line); color: var(--ink-muted); padding: 8px 12px; }
+.gone { font-size: 13px; font-style: italic; }
+.fail { align-self: flex-end; font-size: 11px; color: var(--danger); margin-top: 2px; }
+.viewer { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.92); display: grid; place-items: center; cursor: zoom-out; animation: fadein .15s ease-out; }
+.viewer img { max-width: 96vw; max-height: 92vh; border-radius: 8px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.viewer .ico { position: absolute; top: 12px; right: 12px; background: rgba(255,255,255,.15); color: #fff; }
+
+/* "You were liked" pop-up */
+.toast { position: fixed; z-index: 95; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 24px);
+  padding: 10px 10px 10px 14px; border-radius: 16px; background: var(--surface-000); color: var(--ink);
+  border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0,0,0,.3); font-size: 14px; line-height: 20px; cursor: pointer;
+  animation: toast-in .45s cubic-bezier(.2,.9,.3,1.3) both; }
+.toast.out { animation: toast-out .25s ease-in forwards; }
+.toast-heart { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--danger); color: var(--on-color); font-size: 18px; animation: heart-pop .6s .3s cubic-bezier(.2,.9,.3,1.6) 2; }
+.toast-t { font-weight: 600; }
+.toast-btn { flex: none; border: 0; border-radius: var(--radius-full); background: var(--danger); color: var(--on-color); font: inherit; font-weight: 600; padding: 6px 14px; min-height: 36px; cursor: pointer; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, -120%); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes toast-out { to { opacity: 0; transform: translate(-50%, -120%); } }
+
 /* Floating hearts */
 .burst { position: fixed; z-index: 100; pointer-events: none; color: var(--danger); font-size: 22px; line-height: 1; margin: -11px 0 0 -8px; }
 
