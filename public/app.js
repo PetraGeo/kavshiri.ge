@@ -6,7 +6,6 @@ const ICONS = {
   next: '<svg viewBox="0 0 24 24"><path d="M5 5l8 7-8 7M13 5l8 7-8 7"/></svg>',
   send: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></svg>',
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg>',
-  flag: '<svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>',
   photo: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="3"/><circle cx="9" cy="11" r="2"/><path d="M21 17l-5-5-8 8"/></svg>',
   mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
@@ -62,7 +61,6 @@ const transport = {
   send(t)  { socket.emit('message', t); },
   next()   { /* find() moves us to a new partner */ },
   like()   { socket.emit('like'); },
-  report() { socket.emit('block'); },
   typing(on) { socket.emit('typing', on); },
   media(m, cb) { socket.emit('media', m, cb); },
 };
@@ -403,25 +401,16 @@ function renderChat() {
   state.messages.forEach((m) => (m.fresh = false));
 
   const ended = state.ended;
-  const ids = savedIds();
   app.innerHTML = `
-    <aside class="side">
-      ${LOGO}
-      <button class="btn btn-start" data-action="next">${ICONS.next} ახალი თანამოსაუბრე</button>
-      <div class="side-t">შენი კონტაქტები</div>
-      ${ids.length ? `<ul class="side-list">${ids.map((id) => `<li><button data-action="join-saved" data-id="${esc(id)}"
-        class="${id === state.contactId ? 'on' : ''}"><span class="dot-like">♥</span>${esc(id)}</button></li>`).join('')}</ul>`
-        : '<p class="side-empty">ორმხრივი გულის შემდეგ კონტაქტი აქ გამოჩნდება</p>'}
-      <p class="side-hint"><kbd>Esc</kbd> ორჯერ — შემდეგი<br><kbd>Enter</kbd> — გაგზავნა</p>
-    </aside>
     <section class="main">
     <header class="hd">
-
       <div class="who"><div class="t">ის</div>
         <div class="st">${ended ? 'დატოვა ჩათი' : '<span class="d"></span>ონლაინ'}</div></div>
-      ${state.contactId ? `<div class="myid">თქვენი ID<b>${esc(state.contactId)}</b></div>` : ''}
-      <button class="ico ico-like" data-action="like" aria-pressed="${state.liked}" aria-label="მომეწონა" ${ended ? 'disabled' : ''}>${ICONS.heart}</button>
-      <button class="ico ico-flag" data-action="report" aria-label="დარეპორტება">${ICONS.flag}</button>
+      ${LOGO}
+      <div class="hd-r">
+        ${state.contactId ? `<div class="myid">თქვენი ID<b>${esc(state.contactId)}</b></div>` : ''}
+        <button class="ico ico-like" data-action="like" aria-pressed="${state.liked}" aria-label="მომეწონა" ${ended ? 'disabled' : ''}>${ICONS.heart}</button>
+      </div>
     </header>
     <div class="msgs" id="msgs">${html}</div>
     ${rec ? `
@@ -439,17 +428,7 @@ function renderChat() {
       <button type="button" class="ico ico-mic" data-action="rec-start" aria-label="ხმოვანი შეტყობინება" ${ended ? 'disabled' : ''}>${ICONS.mic}</button>
       <button class="ico ico-send" aria-label="გაგზავნა" ${ended ? 'disabled' : ''}>${ICONS.send}</button>
     </form>`}
-    </section>
-    ${state.sheetOpen ? `
-    <div class="sheet" data-action="close-sheet">
-      <div class="pane" role="dialog" aria-label="დარეპორტება">
-        <h3>რატომ არეპორტებ?</h3>
-        <button class="opt" data-action="report-reason" data-reason="spam">სპამი ან რეკლამა</button>
-        <button class="opt" data-action="report-reason" data-reason="abuse">შეურაცხყოფა</button>
-        <button class="opt danger" data-action="report-reason" data-reason="other">დარეპორტება და შემდეგი</button>
-        <button class="opt" data-action="close-sheet">გაუქმება</button>
-      </div>
-    </div>` : ''}`;
+    </section>`;
 
   const field = document.getElementById('field');
   if (field && !ended) { field.value = draft; if (hadFocus) field.focus(); }
@@ -463,8 +442,6 @@ function renderChat() {
 app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
-  // Clicking inside the sheet pane should not close it
-  if (el.classList.contains('sheet') && e.target !== el) return;
   switch (el.dataset.action) {
     case 'start': startSearch(); break;
     case 'join-saved': joinRoom(el.dataset.id); break;
@@ -493,9 +470,6 @@ app.addEventListener('click', (e) => {
       render();
       if (state.liked) document.querySelector('.ico-like')?.classList.add('pop');
       break;
-    case 'report': state.sheetOpen = true; render(); break;
-    case 'close-sheet': state.sheetOpen = false; render(); break;
-    case 'report-reason': transport.report(el.dataset.reason); nextPartner(); break;
   }
 });
 
@@ -538,7 +512,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || state.screen !== 'chat') return;
   if (viewer) return closeViewer();
   if (rec) return stopRecording(false);
-  if (state.sheetOpen) { state.sheetOpen = false; return render(); }
   if (state.ended || state.escArmed) return nextPartner();
   state.escArmed = true; render();
 });
